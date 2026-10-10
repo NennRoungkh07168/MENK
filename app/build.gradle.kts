@@ -12,8 +12,8 @@ android {
         applicationId = "org.mekn.app"
         minSdk = 26  // Android 8+, needed for the adaptive launcher icon
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.02"
+        versionCode = 14
+        versionName = "1.03"
     }
 
     signingConfigs {

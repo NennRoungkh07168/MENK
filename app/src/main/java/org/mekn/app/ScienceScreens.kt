@@ -388,6 +388,10 @@ fun ResearchScreen(onSearch: (String) -> Unit, onExplore: (String) -> Unit) {
                 )
             }
             item {
+                HubCard("Treatments for a condition", "Medicines approved or tested worldwide, guidelines, long-term use",
+                    Icons.Outlined.Healing) { onSearch("hypertension") }
+            }
+            item {
                 HubCard("Scientific papers", "Europe PMC and PubMed, with study-type badges and abstracts",
                     Icons.AutoMirrored.Outlined.MenuBook) { onSearch("type 2 diabetes") }
             }
@@ -396,7 +400,7 @@ fun ResearchScreen(onSearch: (String) -> Unit, onExplore: (String) -> Unit) {
                     Icons.Outlined.Groups) { onSearch("metformin") }
             }
             item {
-                HubCard("Medicine research", "Side effects, prescribing information, approvals, recalls, interactions",
+                HubCard("Medicine research", "What it treats, side effects, long-term use, prescribing information, recalls",
                     Icons.Outlined.Medication) { onSearch("aspirin") }
             }
             item {

@@ -58,12 +58,16 @@ fun EvidenceScreen() {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Evidence", color = Mekn.Ground, fontFamily = Mekn.Display, fontWeight = FontWeight.SemiBold, fontSize = 26.sp)
-                Text("Your saved PDF reports, readable offline, and how RENK grades evidence",
+                Text("Saved PDF reports, how evidence is graded, and where the data comes from",
                     color = Mekn.OnInkMuted, fontSize = 12.sp)
-                Segmented(listOf("Saved PDFs", "How we grade"), tab, { tab = it })
+                Segmented(listOf("Saved PDFs", "How we grade", "Data sources"), tab, { tab = it })
             }
         }
-        if (tab == 0) SavedPdfList(onOpen = { viewing = it }) else EvidenceGuide()
+        when (tab) {
+            0 -> SavedPdfList(onOpen = { viewing = it })
+            1 -> EvidenceGuide()
+            else -> DataSourcesList()
+        }
     }
 }
 
@@ -209,4 +213,83 @@ private fun renderPdf(file: File, widthPx: Int): List<ImageBitmap> {
         pfd.close()
     }
     return out
+}
+
+// =====================================================================
+// Data sources
+// =====================================================================
+
+private data class DataSource(
+    val name: String, val by: String, val gives: String, val usedIn: String, val coverage: String, val url: String
+)
+
+private val SOURCES = listOf(
+    DataSource("Europe PMC (includes PubMed)", "EMBL-EBI, Europe, with the US National Library of Medicine",
+        "Over 40 million research papers and abstracts, study types, open-access full text, treatment guidelines, long-term safety studies",
+        "Summary, Papers, Treatment", "Worldwide", "https://europepmc.org"),
+    DataSource("ClinicalTrials.gov", "US National Library of Medicine",
+        "Registered clinical studies from many countries: phase, status, participants, countries, posted results and serious adverse events",
+        "Trials, Treatment", "Worldwide (registered there)", "https://clinicaltrials.gov"),
+    DataSource("ChEMBL", "EMBL-EBI, Europe",
+        "Which medicines are approved or in trials for each disease, highest phase reached, mechanism of action, WHO ATC codes",
+        "Treatment", "Worldwide (FDA, EMA and other regulators, trial registries)", "https://www.ebi.ac.uk/chembl"),
+    DataSource("RxNorm / RxClass with MED-RT", "US National Library of Medicine",
+        "Medicines that may treat or prevent each condition, and a medicine's uses",
+        "Treatment", "Mainly US terminology", "https://lhncbc.nlm.nih.gov/RxNav"),
+    DataSource("MedlinePlus", "US National Library of Medicine",
+        "Plain-language overviews of diseases: causes, symptoms, diagnosis and treatment",
+        "Treatment", "Written for the public", "https://medlineplus.gov"),
+    DataSource("openFDA: drug labels", "US Food and Drug Administration",
+        "Approved uses, how it works, dosage and administration, side effects, interactions, contraindications, boxed warnings, " +
+            "monitoring, dependence, older adults, children, pregnancy, overdose",
+        "Medicine, Treatment", "US labels", "https://open.fda.gov"),
+    DataSource("openFDA: FAERS side-effect reports", "US Food and Drug Administration",
+        "Millions of side-effect reports from patients, doctors and companies: most-reported effects and how many were serious",
+        "Medicine", "Reports from the US and other countries", "https://open.fda.gov"),
+    DataSource("openFDA: Drugs@FDA, NDC directory, recalls", "US Food and Drug Administration",
+        "Approvals and dates, products and manufacturers on the US market, manufacturing recalls",
+        "Medicine", "US", "https://open.fda.gov"),
+    DataSource("PubChem", "US National Center for Biotechnology Information",
+        "Over 100 million chemical compounds: formula, structure drawing, identifiers, computed properties",
+        "Chemistry", "Worldwide", "https://pubchem.ncbi.nlm.nih.gov"),
+    DataSource("RENK Library (built in)", "Compiled for RENK from WHO, EMA, FDA, CDSCO, NMPA, national agencies, guidelines and textbooks",
+        "Medicines, diseases, herbs, vegetables, extraction, biochemistry, companies, institutes, universities, hospitals, regulators, devices, guides",
+        "Explore", "Germany, India, China, Russia, Spain, Cambodia, EU, US, WHO", ""),
+    DataSource("RENK offline research pack (built in)", "Built on GitHub from the sources above",
+        "Saved results for about 300 topics so they open with no internet",
+        "Explore → Offline research pack", "Topics in offline_topics.txt and study_topics.txt", "")
+)
+
+@Composable
+private fun DataSourcesList() {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            Modifier.widthIn(max = MAX_WIDTH).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Text("Every result in RENK comes from one of these public sources, and each card names its source. " +
+                    "All of them are free to use.", fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF2F3A4A))
+            }
+            items(SOURCES, key = { it.name }) { s ->
+                Surface(color = Mekn.Surface, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Mekn.Line),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(s.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Mekn.Ink)
+                        Text(s.by, fontSize = 12.sp, color = Mekn.Muted)
+                        Text(s.gives, fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF2F3A4A))
+                        Text("Shown in: ${s.usedIn} · Coverage: ${s.coverage}", fontSize = 12.sp, color = Mekn.Muted)
+                        if (s.url.isNotBlank()) TextButton(onClick = { uri.openUri(s.url) }) { Text("Open website") }
+                    }
+                }
+            }
+            item {
+                Text("Not available as open data, so not searched live: EMA, CDSCO (India), NMPA (China) and other national " +
+                    "regulators, and the WHO trial portal. Their key facts are in the built-in Library instead.",
+                    fontSize = 12.sp, lineHeight = 16.sp, color = Mekn.Muted)
+            }
+        }
+    }
 }

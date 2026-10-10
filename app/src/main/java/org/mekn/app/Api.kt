@@ -40,8 +40,30 @@ data class Compound(
 data class DrugLabel(
     val brand: String, val generic: String, val manufacturer: String,
     val uses: String, val warnings: String, val interactions: String, val contraindications: String,
-    val adverseReactions: String, val dosing: String, val pregnancy: String
+    val adverseReactions: String, val dosing: String, val pregnancy: String,
+    val boxedWarning: String = "", val dependence: String = "", val monitoring: String = "",
+    val olderAdults: String = "", val children: String = "", val overdose: String = "",
+    val mechanism: String = ""
+) {
+    /** True when the label has anything about long-term use. */
+    val hasLongTerm: Boolean
+        get() = listOf(boxedWarning, dependence, monitoring, olderAdults, children, overdose).any { it.isNotBlank() }
+}
+
+/** Seriousness of side-effect reports in FAERS. */
+data class Seriousness(val serious: Int, val hospital: Int, val death: Int)
+
+/** A medicine linked to a disease, with its highest development phase for that use (ChEMBL). */
+data class TreatmentDrug(val name: String, val chemblId: String, val phase: Int, val indication: String)
+
+/** What a medicine does: its approved and studied uses worldwide, and how it works (ChEMBL). */
+data class DrugProfile(
+    val name: String, val chemblId: String, val maxPhase: Int, val firstApproval: String,
+    val uses: List<TreatmentDrug>, val mechanisms: List<String>, val atc: List<String>
 )
+
+/** Plain-language overview from MedlinePlus (US National Library of Medicine). */
+data class HealthTopic(val title: String, val summary: String, val url: String, val mesh: List<String> = emptyList())
 
 /** Side effects reported to the FDA (FAERS). Reports are not proof that the drug caused the effect. */
 data class SideEffectReports(val totalReports: Int, val top: List<Tally>)
@@ -100,38 +122,41 @@ object Api {
     private const val NOT_FOUND = "NOTFOUND"
 
     /**
-     * HTTP status (-1 = no connection) and parsed JSON body when successful.
+     * HTTP status (-1 = no connection) and the response text when successful.
      * Every answer is saved, keyed by URL, so the same search works offline later.
      * "Not found" answers are saved too, so offline the app can still say "not found".
      */
-    private fun request(url: String): Pair<Int, JSONObject?> = try {
+    private fun requestText(url: String, accept: String = "application/json"): Pair<Int, String?> = try {
         val realUrl = if (apiKey != null && url.startsWith("https://api.fda.gov")) "$url&api_key=$apiKey" else url
         val conn = URL(realUrl).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
-        conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "RENK/1.02 (Android; evidence research app)")
+        conn.setRequestProperty("Accept", accept)
+        conn.setRequestProperty("User-Agent", "RENK/1.03 (Android; evidence research app)")
         val code = conn.responseCode
         val body = if (code in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
         conn.disconnect()
-        val json = body?.let { JSONObject(it) }
-        if (body != null && json != null) {
+        if (body != null) {
             try { cacheFile(url)?.writeText(body) } catch (e2: Exception) { }
         } else if (code == 404) {
             try { cacheFile(url)?.writeText(NOT_FOUND) } catch (e2: Exception) { }
         }
-        code to json
+        code to body
     } catch (e: Exception) {
         // No connection: use the saved copy (from an earlier search or the built-in offline pack).
         val text = try { cacheFile(url)?.takeIf { it.exists() }?.readText() } catch (e2: Exception) { null }
         when {
             text == null -> -1 to null
             text == NOT_FOUND -> { cacheHits.incrementAndGet(); 404 to null }
-            else -> {
-                val saved = try { JSONObject(text) } catch (e2: Exception) { null }
-                if (saved != null) { cacheHits.incrementAndGet(); 200 to saved } else -1 to null
-            }
+            else -> { cacheHits.incrementAndGet(); 200 to text }
         }
+    }
+
+    /** Same as requestText, parsed as JSON. */
+    private fun request(url: String): Pair<Int, JSONObject?> {
+        val (code, text) = requestText(url)
+        val json = try { text?.let { JSONObject(it) } } catch (e: Exception) { null }
+        return if (text != null && json == null) -1 to null else code to json
     }
 
     private fun get(url: String): JSONObject? = request(url).second
@@ -183,12 +208,16 @@ object Api {
      * reviews = true: open-access review articles only, the best papers for studying a topic
      * (they summarise the field and can be read free in full).
      */
-    fun papers(q: String, country: String? = null, reviews: Boolean = false): List<Paper>? {
+    fun papers(
+        q: String, country: String? = null, reviews: Boolean = false,
+        filter: String? = null, pageSize: Int = 25
+    ): List<Paper>? {
         var query = if (country == null) q else "($q) AND AFF:\"$country\""
         if (reviews) query = "($query) AND PUB_TYPE:\"Review\" AND OPEN_ACCESS:y"
+        if (filter != null) query = "($query) AND $filter"
         val root = get(
             "https://www.ebi.ac.uk/europepmc/webservices/rest/search" +
-                "?query=${enc(query)}&format=json&resultType=core&pageSize=25"
+                "?query=${enc(query)}&format=json&resultType=core&pageSize=$pageSize"
         ) ?: return null
         return root.optJSONObject("resultList")?.optJSONArray("result").objects().map { o ->
             val tagged = levelOf(o.optJSONObject("pubTypeList")?.optJSONArray("pubType").strings())
@@ -321,7 +350,7 @@ object Api {
             .openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
-        conn.setRequestProperty("User-Agent", "RENK/1.02 (Android; evidence research app)")
+        conn.setRequestProperty("User-Agent", "RENK/1.03 (Android; evidence research app)")
         val bytes = if (conn.responseCode in 200..299) conn.inputStream.use { it.readBytes() } else null
         conn.disconnect()
         if (bytes != null) {
@@ -386,7 +415,14 @@ object Api {
                 contraindications = clean(first("contraindications", "do_not_use")).take(600),
                 adverseReactions = clean(first("adverse_reactions")).take(1200),
                 dosing = clean(first("dosage_and_administration", "directions")).take(1500),
-                pregnancy = clean(first("pregnancy", "pregnancy_or_breast_feeding", "use_in_specific_populations")).take(700)
+                pregnancy = clean(first("pregnancy", "pregnancy_or_breast_feeding", "use_in_specific_populations")).take(700),
+                boxedWarning = clean(first("boxed_warning")).take(900),
+                dependence = clean(first("drug_abuse_and_dependence", "dependence", "abuse")).take(900),
+                monitoring = clean(first("laboratory_tests", "information_for_patients")).take(900),
+                olderAdults = clean(first("geriatric_use")).take(700),
+                children = clean(first("pediatric_use")).take(700),
+                overdose = clean(first("overdosage")).take(700),
+                mechanism = clean(first("mechanism_of_action", "clinical_pharmacology")).take(700)
             )
         }
         return null
@@ -478,5 +514,209 @@ object Api {
         }
         val total = root.optJSONObject("meta")?.optJSONObject("results")?.optInt("total", items.size) ?: items.size
         return Recalls(total, items)
+    }
+
+    // ----- Side-effect seriousness (FAERS) -----
+
+    /** How many FAERS reports were serious, led to hospital, or involved a death. */
+    fun seriousness(name: String): Seriousness? {
+        for (field in listOf("generic_name", "brand_name")) {
+            fun count(extra: String): Int? {
+                val q = enc("patient.drug.openfda.$field:\"${name.trim()}\"$extra")
+                val (code, root) = request("https://api.fda.gov/drug/event.json?search=$q&limit=1")
+                if (failed(code)) return null
+                return root?.optJSONObject("meta")?.optJSONObject("results")?.optInt("total", 0) ?: 0
+            }
+            val serious = count(" AND serious:1") ?: return null
+            if (serious == 0) continue
+            val hospital = count(" AND seriousnesshospitalization:1") ?: 0
+            val death = count(" AND seriousnessdeath:1") ?: 0
+            return Seriousness(serious, hospital, death)
+        }
+        return Seriousness(0, 0, 0)
+    }
+
+    // ----- Treatments: ChEMBL (EMBL-EBI, worldwide approvals and trials) -----
+
+    private const val CHEMBL = "https://www.ebi.ac.uk/chembl/api/data"
+
+    private fun phaseOf(o: JSONObject, key: String): Int =
+        o.optString(key).toDoubleOrNull()?.toInt() ?: 0
+
+    /** ChEMBL id -> preferred name, for up to 50 ids in one call. */
+    private fun chemblNames(ids: List<String>): Map<String, String> {
+        if (ids.isEmpty()) return emptyMap()
+        val root = get("$CHEMBL/molecule.json?molecule_chembl_id__in=${ids.take(50).joinToString(",")}&limit=50")
+            ?: return emptyMap()
+        return root.optJSONArray("molecules").objects().associate {
+            it.optString("molecule_chembl_id") to it.optString("pref_name").ifBlank { it.optString("molecule_chembl_id") }
+        }
+    }
+
+    /**
+     * Medicines approved (phase 4) or in clinical trials (phase 2–3) for a disease, worldwide.
+     * Source: ChEMBL drug indications, curated from regulators (FDA, EMA, others) and trial registries.
+     */
+    fun treatments(disease: String): List<TreatmentDrug>? {
+        val q = enc(disease.trim())
+        val root = get("$CHEMBL/drug_indication.json?mesh_heading__icontains=$q&max_phase_for_ind__gte=2&limit=200")
+            ?: return null
+        val rows = root.optJSONArray("drug_indications").objects()
+        // keep the highest phase per medicine
+        val best = rows.groupBy { it.optString("molecule_chembl_id") }
+            .mapValues { (_, v) -> v.maxByOrNull { phaseOf(it, "max_phase_for_ind") }!! }
+        val names = chemblNames(best.keys.toList())
+        return best.values.map {
+            val id = it.optString("molecule_chembl_id")
+            TreatmentDrug(
+                name = (names[id] ?: id).lowercase().replaceFirstChar { c -> c.uppercase() },
+                chemblId = id,
+                phase = phaseOf(it, "max_phase_for_ind"),
+                indication = it.optString("mesh_heading").ifBlank { it.optString("efo_term") }
+            )
+        }.sortedWith(compareByDescending<TreatmentDrug> { it.phase }.thenBy { it.name })
+    }
+
+    /** A medicine's uses worldwide (approved and studied) and how it works. */
+    fun drugProfile(name: String): DrugProfile? {
+        val search = get("$CHEMBL/molecule/search.json?q=${enc(name.trim())}&limit=5") ?: return null
+        val mol = search.optJSONArray("molecules").objects()
+            .maxByOrNull { phaseOf(it, "max_phase") } ?: return null
+        val id = mol.optString("molecule_chembl_id")
+        val ind = get("$CHEMBL/drug_indication.json?molecule_chembl_id=$id&limit=100")
+            ?.optJSONArray("drug_indications").objects()
+            .map {
+                TreatmentDrug(
+                    name = it.optString("mesh_heading").ifBlank { it.optString("efo_term") },
+                    chemblId = id, phase = phaseOf(it, "max_phase_for_ind"),
+                    indication = it.optString("mesh_heading")
+                )
+            }
+            .filter { it.name.isNotBlank() }
+            .groupBy { it.name.lowercase() }.map { (_, v) -> v.maxByOrNull { it.phase }!! }
+            .sortedWith(compareByDescending<TreatmentDrug> { it.phase }.thenBy { it.name })
+        val mech = get("$CHEMBL/mechanism.json?molecule_chembl_id=$id&limit=20")
+            ?.optJSONArray("mechanisms").objects()
+            .map { it.optString("mechanism_of_action") }.filter { it.isNotBlank() }.distinct()
+        return DrugProfile(
+            name = mol.optString("pref_name").ifBlank { name },
+            chemblId = id,
+            maxPhase = phaseOf(mol, "max_phase"),
+            firstApproval = mol.optString("first_approval").takeIf { it.isNotBlank() && it != "null" } ?: "",
+            uses = ind,
+            mechanisms = mech,
+            atc = mol.optJSONArray("atc_classifications").strings()
+        )
+    }
+
+    // ----- Treatments listed on US labels (openFDA) -----
+
+    /** Generic medicines whose official US label lists this condition under approved uses. */
+    fun labelTreatments(condition: String): List<Tally>? {
+        val q = enc("indications_and_usage:\"${condition.trim()}\"")
+        val (code, root) = request("https://api.fda.gov/drug/label.json?search=$q&count=openfda.generic_name.exact&limit=40")
+        if (failed(code)) return null
+        return root?.optJSONArray("results").objects().map {
+            Tally(it.optString("term").lowercase().replaceFirstChar { c -> c.uppercase() }, it.optInt("count"))
+        }
+    }
+
+    // ----- Plain-language overview: MedlinePlus (NLM) -----
+
+    /** Best-matching MedlinePlus health topic: what it is, symptoms, diagnosis and treatment, in plain words. */
+    fun healthTopic(term: String): HealthTopic? {
+        val url = "https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=${enc(term.trim())}&retmax=1&tool=renk"
+        val (code, xml) = requestText(url, "application/xml")
+        if (failed(code)) return null
+        if (xml == null) return HealthTopic("", "", "")
+        val doc = Regex("<document[^>]*url=\"([^\"]+)\"[^>]*>(.*?)</document>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml) ?: return HealthTopic("", "", "")
+        fun content(name: String): String =
+            Regex("<content name=\"$name\">(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+                .find(doc.groupValues[2])?.groupValues?.get(1) ?: ""
+        fun plain(x: String): String = x
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+            .replace(Regex("</(p|li|h3)>"), "\n").replace(Regex("<li>"), "• ")
+            .replace(Regex("<[^>]+>"), "").replace("&amp;", "&")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        val mesh = Regex("<content name=\"mesh\">(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+            .findAll(doc.groupValues[2]).map { plain(it.groupValues[1]) }.filter { it.isNotBlank() }.distinct().toList()
+        return HealthTopic(plain(content("title")), plain(content("FullSummary")).take(4000), doc.groupValues[1], mesh)
+    }
+
+    // ----- Treatment guidelines and long-term safety research (Europe PMC) -----
+
+    /** Clinical practice guidelines: how doctors are advised to treat a condition. */
+    fun guidelines(q: String): List<Paper>? =
+        papers(q, filter = "(PUB_TYPE:\"Practice Guideline\" OR PUB_TYPE:\"Guideline\")", pageSize = 12)
+
+    /** Research on long-term use and long-term safety. */
+    fun longTermResearch(q: String): List<Paper>? =
+        papers(q, filter = "(\"long-term\" OR \"long term\") AND (safety OR \"adverse effects\" OR \"side effects\")", pageSize = 10)
+
+    // ----- Treatments: RxClass / MED-RT (US National Library of Medicine) -----
+
+    private const val RXCLASS = "https://rxnav.nlm.nih.gov/REST/rxclass"
+
+    /**
+     * Medicines that "may treat" a disease according to MED-RT. MED-RT uses exact MeSH disease names,
+     * so we try the search words and the MeSH headings MedlinePlus gives for the topic.
+     */
+    fun rxMayTreat(disease: String, meshHints: List<String> = emptyList()): List<String>? {
+        var anyAnswer = false
+        for (name in (listOf(disease.trim()) + meshHints).distinctBy { it.lowercase() }.take(4)) {
+            val (code, root) = request("$RXCLASS/class/byName.json?className=${enc(name)}&classTypes=DISEASE")
+            if (failed(code)) continue
+            anyAnswer = true
+            val classId = root?.optJSONObject("rxclassMinConceptList")?.optJSONArray("rxclassMinConcept")
+                ?.optJSONObject(0)?.optString("classId")?.takeIf { it.isNotBlank() } ?: continue
+            val members = get("$RXCLASS/classMembers.json?classId=$classId&relaSource=MEDRT&rela=may_treat")
+                ?.optJSONObject("drugMemberGroup")?.optJSONArray("drugMember").objects()
+                .mapNotNull { it.optJSONObject("minConcept") }
+                .filter { it.optString("tty") == "IN" }
+                .map { it.optString("name").replaceFirstChar { c -> c.uppercase() } }
+                .distinct().sorted()
+            if (members.isNotEmpty()) return members
+        }
+        return if (anyAnswer) emptyList() else null
+    }
+
+    /** Conditions a medicine "may treat" or "may prevent" according to MED-RT. */
+    fun rxDrugUses(drug: String): List<String>? {
+        val (code, root) = request("$RXCLASS/class/byDrugName.json?drugName=${enc(drug.trim())}" +
+            "&relaSource=MEDRT&relas=${enc("may_treat may_prevent")}")
+        if (failed(code)) return null
+        return root?.optJSONObject("rxclassDrugInfoList")?.optJSONArray("rxclassDrugInfo").objects()
+            .mapNotNull { info ->
+                val name = info.optJSONObject("rxclassMinConceptItem")?.optString("className") ?: return@mapNotNull null
+                if (info.optString("rela") == "may_prevent") "$name (prevention)" else name
+            }
+            .distinct().sorted()
+    }
+
+    // ----- Treatments being tested: ClinicalTrials.gov phase 3 and 4 studies -----
+
+    /** Medicines most often tested in phase 3–4 trials for a condition, with the number of trials. */
+    fun testedTreatments(condition: String): List<Tally>? {
+        val url = "https://clinicaltrials.gov/api/v2/studies?query.cond=${enc(condition.trim())}" +
+            "&filter.advanced=${enc("AREA[Phase](PHASE3 OR PHASE4)")}" +
+            "&fields=${enc("NCTId,InterventionName,InterventionType")}&pageSize=200"
+        val root = get(url) ?: return null
+        val counts = HashMap<String, Int>()
+        val shown = HashMap<String, String>()
+        root.optJSONArray("studies").objects().forEach { study ->
+            study.optJSONObject("protocolSection")?.optJSONObject("armsInterventionsModule")
+                ?.optJSONArray("interventions").objects()
+                .filter { it.optString("type") in setOf("DRUG", "BIOLOGICAL", "DIETARY_SUPPLEMENT") }
+                .map { it.optString("name").trim() }
+                .filter { it.isNotBlank() && !it.lowercase().contains("placebo") }
+                .distinctBy { it.lowercase() }
+                .forEach { n ->
+                    val key = n.lowercase()
+                    counts[key] = (counts[key] ?: 0) + 1
+                    shown.putIfAbsent(key, n)
+                }
+        }
+        return counts.entries.sortedByDescending { it.value }.take(20).map { Tally(shown[it.key] ?: it.key, it.value) }
     }
 }

@@ -38,7 +38,19 @@ class OfflinePackBuilder {
                 Api.papers(t)
                 Api.papers(t, reviews = true)      // open-access review articles to study
                 Api.trials(t)
+                // Treatment tab: overview, medicines for the condition, guidelines, late-stage trials
+                val topic = Api.healthTopic(t)
+                Api.rxMayTreat(t, topic?.mesh ?: emptyList())
+                Api.treatments(t)
+                Api.guidelines(t)
+                Api.testedTreatments(t)
+                Api.labelTreatments(t)
+                Api.longTermResearch(t)
                 if (i < medicine.size) {
+                    // Medicine: uses worldwide, how it works, long-term use, side-effect seriousness
+                    Api.drugProfile(t)
+                    Api.rxDrugUses(t)
+                    Api.seriousness(t)
                     Api.resolveCompounds(t)?.first?.forEach { Api.structurePng(it.cid) }
                     Api.approvals(t)
                     Api.label(t)

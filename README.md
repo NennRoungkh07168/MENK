@@ -1,4 +1,4 @@
-# RENK — Research Evidence Network of Knowledge (Android app, v1.02)
+# RENK — Research Evidence Network of Knowledge (Android app, v1.03)
 
 RENK explains published evidence. It does not diagnose or recommend treatment.
 
@@ -100,3 +100,7 @@ Build the pack with:  bash termux/build-pack.sh   (details in docs/RENK_V1.01.md
 ## v1.02
 Bigger offline pack (about 300 topics incl. ~180 study topics without FDA), review articles
 to study, vegetables & foods and herb extraction sections. See docs/RENK_V1.02.md.
+
+## v1.03
+Treatment tab (MedlinePlus, ChEMBL, MED-RT, US labels, late-stage trials, guidelines),
+long-term use, side-effect seriousness, and an Evidence → Data sources page. See docs/RENK_V1.03.md.

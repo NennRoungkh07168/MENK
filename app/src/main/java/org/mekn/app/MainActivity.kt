@@ -75,11 +75,16 @@ fun MeknApp() {
     var tab by rememberSaveable { mutableStateOf(Screen.Home) }
     var showScan by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf<String?>(null) }
+    // Earlier searches, so Back returns to the previous page after tapping a medicine in results.
+    val history = remember { mutableStateListOf<String>() }
+    val goBack: () -> Unit = {
+        if (search != null && history.isNotEmpty()) search = history.removeAt(history.lastIndex)
+        else { search = null; history.clear() }
+    }
     var exploreSection by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = search != null || showScan) {
-        search = null
-        showScan = false
+        if (search != null) goBack() else showScan = false
     }
     BackHandler(enabled = search == null && !showScan && tab == Screen.Explore && exploreSection != null) {
         exploreSection = null
@@ -94,7 +99,7 @@ fun MeknApp() {
                     Screen.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t && !showScan && search == null,
-                            onClick = { showScan = false; search = null; if (t == Screen.Explore) exploreSection = null; tab = t },
+                            onClick = { showScan = false; search = null; history.clear(); if (t == Screen.Explore) exploreSection = null; tab = t },
                             icon = { Icon(t.icon, contentDescription = null) },
                             label = { Text(t.label) },
                             colors = NavigationBarItemDefaults.colors(
@@ -112,7 +117,11 @@ fun MeknApp() {
             Box(Modifier.padding(padding)) {
                 val q = search
                 when {
-                    q != null -> SearchScreen(query = q, onBack = { search = null })
+                    q != null -> SearchScreen(
+                        query = q,
+                        onBack = goBack,
+                        onSearch = { next -> if (next.isNotBlank() && !next.equals(q, true)) { history.add(q); search = next.trim() } }
+                    )
                     showScan -> PlaceholderScreen("Scan to identify", "Camera scanning with barcode recognition is planned for a later version.")
                     tab == Screen.Home -> HomeScreen(
                         onScan = { showScan = true },
@@ -157,7 +166,7 @@ fun HomeScreen(onScan: () -> Unit, onOpen: (Screen) -> Unit, onExplore: (String)
             Column {
                 Text("RENK", color = Mekn.Ground, fontFamily = Mekn.Display,
                     fontWeight = FontWeight.SemiBold, fontSize = 34.sp)
-                Text("Research Evidence Network of Knowledge · v1.02", color = Mekn.OnInkMuted, fontSize = 13.sp)
+                Text("Research Evidence Network of Knowledge · v1.03", color = Mekn.OnInkMuted, fontSize = 13.sp)
             }
             Text("Search diseases, medicines, herbs", color = Mekn.OnInkMuted,
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

@@ -45,7 +45,7 @@ sealed interface Load<out T> {
 private fun <T> loaded(v: T?): Load<T> = if (v == null) Load.Failed else Load.Done(v)
 
 private enum class ResultTab(val label: String) {
-    Summary("Summary"), Papers("Papers"), Trials("Trials"), Fda("Medicine"), Chemistry("Chemistry")
+    Summary("Summary"), Treatment("Treatment"), Papers("Papers"), Trials("Trials"), Fda("Medicine"), Chemistry("Chemistry")
 }
 
 private val Body = Color(0xFF2F3A4A)
@@ -57,7 +57,7 @@ val COUNTRY_FILTERS = listOf(
 )
 
 @Composable
-fun SearchScreen(query: String, onBack: () -> Unit) {
+fun SearchScreen(query: String, onBack: () -> Unit, onSearch: (String) -> Unit = {}) {
     var tab by remember(query) { mutableStateOf(ResultTab.Summary) }
     var map by remember(query) { mutableStateOf<Load<List<EvidenceCount>>>(Load.Loading) }
     var papers by remember(query) { mutableStateOf<Load<List<Paper>>>(Load.Loading) }
@@ -80,11 +80,12 @@ fun SearchScreen(query: String, onBack: () -> Unit) {
     var offline by remember(query) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val td = rememberTreatmentData(query)
 
     // "Download PDF": the user picks where to save (e.g. Downloads) to read or share the report anywhere.
     val downloader = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) {
-            val sections = buildReport(query, map, papers, if (studyMode) "review articles, $paperCountry" else paperCountry, trials, trialCountry, approvals, sideFx, label, market, recalls, chem)
+            val sections = reportSections(buildReport(query, map, papers, if (studyMode) "review articles, $paperCountry" else paperCountry, trials, trialCountry, approvals, sideFx, label, market, recalls, chem), treatmentReport(td, label))
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     PdfExport.write(context, uri, "RENK research report: $query", sections) &&
@@ -98,7 +99,7 @@ fun SearchScreen(query: String, onBack: () -> Unit) {
 
     // PDF button: saves a report into the Evidence library (works offline, open it any time from the Evidence tab).
     val savePdf: () -> Unit = {
-        val sections = buildReport(query, map, papers, if (studyMode) "review articles, $paperCountry" else paperCountry, trials, trialCountry, approvals, sideFx, label, market, recalls, chem)
+        val sections = reportSections(buildReport(query, map, papers, if (studyMode) "review articles, $paperCountry" else paperCountry, trials, trialCountry, approvals, sideFx, label, market, recalls, chem), treatmentReport(td, label))
         scope.launch {
             val f = withContext(Dispatchers.IO) { PdfExport.saveToLibrary(context, query, "RENK research report: $query", sections) }
             Toast.makeText(context, if (f != null) "Saved to Evidence → Saved PDFs" else "Couldn't save the PDF", Toast.LENGTH_LONG).show()
@@ -182,6 +183,17 @@ fun SearchScreen(query: String, onBack: () -> Unit) {
                         item { TrialCountCard(trials) }
                         item { FoundCard(compound, approvals, market, label) }
                     }
+                    ResultTab.Treatment -> {
+                        if (offline) item { OfflineBanner() }
+                        item { TreatmentDisclaimer() }
+                        item { OverviewCard(td.topic) }
+                        item { MedicineUsesCard(td, label, onSearch) }
+                        item { MedicinesForConditionCard(td, onSearch) }
+                        item { TestedTreatmentsCard(td.tested, onSearch) }
+                        item { GuidelinesCard(td.guidelines) }
+                        item { LongTermCard(label, td.longTerm) }
+                        item { Note("Side effects and prescribing information are in the Medicine tab.") }
+                    }
                     ResultTab.Papers -> {
                       item {
                           Segmented(
@@ -225,8 +237,9 @@ fun SearchScreen(query: String, onBack: () -> Unit) {
                     ResultTab.Fda -> {
                         item { Note("Official records below come from the US FDA. For other countries, see Explore → Regulators & health systems.") }
                         item { ApprovalCard(approvals) }
-                        item { SideEffectsCard(sideFx, label) }
+                        item { SideEffectsCard(sideFx, label, td.seriousness) }
                         item { PrescribingCard(label) }
+                        item { LongTermCard(label, td.longTerm) }
                         item { MarketCard(market) }
                         item { RecallCard(recalls) }
                         item { LabelCard(label) }
@@ -475,10 +488,20 @@ fun CountryChips(selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun SideEffectsCard(state: Load<SideEffectReports>, label: Load<DrugLabel?>) {
+private fun SideEffectsCard(state: Load<SideEffectReports>, label: Load<DrugLabel?>, seriousness: Load<Seriousness>) {
     BorderCard {
         Title("Side effects")
         val l = (label as? Load.Done<DrugLabel?>)?.value
+        if (l != null && l.boxedWarning.isNotBlank()) {
+            Surface(color = Color(0xFFFBEFE4), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, Mekn.Preclinical),
+                modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp)) {
+                    Text("Boxed warning: the most serious risks", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF6E3206))
+                    Text(l.boxedWarning, fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF3A2A1E))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         if (l != null && l.adverseReactions.isNotBlank()) {
             SubTitle("From the official label")
             Text(l.adverseReactions, fontSize = 14.sp, lineHeight = 20.sp, color = Body)
@@ -505,6 +528,7 @@ private fun SideEffectsCard(state: Load<SideEffectReports>, label: Load<DrugLabe
                             Bar(t.count.toFloat() / max, Mekn.Preclinical)
                         }
                     }
+                    SeriousnessBlock(seriousness, r.totalReports)
                 }
                 Spacer(Modifier.height(8.dp))
                 Small("Anyone can send a report, and a report does not prove the medicine caused the effect. Counts also " +
@@ -986,4 +1010,387 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
             }
         }
     }
+}
+
+/** Puts the Treatment sections right after the research summary in the PDF. */
+private fun reportSections(base: List<ReportSection>, treatment: List<ReportSection>): List<ReportSection> {
+    val i = base.indexOfFirst { it.heading.startsWith("Published research") }
+    return if (i < 0) treatment + base else base.take(i + 1) + treatment + base.drop(i + 1)
+}
+
+// =====================================================================
+// Treatment tab
+// =====================================================================
+
+/** Everything the Treatment tab and the long-term card show, loaded in parallel. */
+class TreatmentData {
+    var topic by mutableStateOf<Load<HealthTopic>>(Load.Loading)
+    var worldwide by mutableStateOf<Load<List<TreatmentDrug>>>(Load.Loading)   // ChEMBL, disease -> medicines
+    var profile by mutableStateOf<Load<DrugProfile?>>(Load.Loading)            // ChEMBL, medicine -> uses
+    var onLabels by mutableStateOf<Load<List<Tally>>>(Load.Loading)            // openFDA labels
+    var mayTreat by mutableStateOf<Load<List<String>>>(Load.Loading)           // MED-RT, disease -> medicines
+    var drugUses by mutableStateOf<Load<List<String>>>(Load.Loading)           // MED-RT, medicine -> conditions
+    var tested by mutableStateOf<Load<List<Tally>>>(Load.Loading)              // phase 3-4 trials
+    var guidelines by mutableStateOf<Load<List<Paper>>>(Load.Loading)
+    var longTerm by mutableStateOf<Load<List<Paper>>>(Load.Loading)
+    var seriousness by mutableStateOf<Load<Seriousness>>(Load.Loading)
+}
+
+@Composable
+fun rememberTreatmentData(query: String): TreatmentData {
+    val d = remember(query) { TreatmentData() }
+    LaunchedEffect(query) {
+        val t = withContext(Dispatchers.IO) { Api.healthTopic(query) }
+        d.topic = if (t == null) Load.Failed else Load.Done(t)
+        val mesh = t?.mesh ?: emptyList()
+        val m = withContext(Dispatchers.IO) { Api.rxMayTreat(query, mesh) }
+        d.mayTreat = if (m == null) Load.Failed else Load.Done(m)
+    }
+    LaunchedEffect(query) {
+        val w = withContext(Dispatchers.IO) { Api.treatments(query) }
+        d.worldwide = if (w == null) Load.Failed else Load.Done(w)
+    }
+    LaunchedEffect(query) { d.profile = Load.Done(withContext(Dispatchers.IO) { Api.drugProfile(query) }) }
+    LaunchedEffect(query) {
+        val l = withContext(Dispatchers.IO) { Api.labelTreatments(query) }
+        d.onLabels = if (l == null) Load.Failed else Load.Done(l)
+    }
+    LaunchedEffect(query) {
+        val u = withContext(Dispatchers.IO) { Api.rxDrugUses(query) }
+        d.drugUses = if (u == null) Load.Failed else Load.Done(u)
+    }
+    LaunchedEffect(query) {
+        val x = withContext(Dispatchers.IO) { Api.testedTreatments(query) }
+        d.tested = if (x == null) Load.Failed else Load.Done(x)
+    }
+    LaunchedEffect(query) {
+        val g = withContext(Dispatchers.IO) { Api.guidelines(query) }
+        d.guidelines = if (g == null) Load.Failed else Load.Done(g)
+    }
+    LaunchedEffect(query) {
+        val g = withContext(Dispatchers.IO) { Api.longTermResearch(query) }
+        d.longTerm = if (g == null) Load.Failed else Load.Done(g)
+    }
+    LaunchedEffect(query) {
+        val s = withContext(Dispatchers.IO) { Api.seriousness(query) }
+        d.seriousness = if (s == null) Load.Failed else Load.Done(s)
+    }
+    return d
+}
+
+private fun <T> Load<T>.doneOrNull(): T? = (this as? Load.Done<T>)?.value
+
+private fun phaseLabel(p: Int): String = when (p) {
+    4 -> "Approved"
+    3 -> "Phase 3"
+    2 -> "Phase 2"
+    1 -> "Phase 1"
+    else -> "Early"
+}
+
+@Composable
+fun TreatmentDisclaimer() {
+    Surface(color = Color(0xFFFBEFE4), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Color(0xFFE3B48D)),
+        modifier = Modifier.fillMaxWidth()) {
+        Text("RENK shows which treatments exist, how they are used and how strong the evidence is. It cannot choose a " +
+            "treatment or dose for a person: that needs a doctor who knows the patient.",
+            fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF6E3206), modifier = Modifier.padding(12.dp))
+    }
+}
+
+@Composable
+fun OverviewCard(state: Load<HealthTopic>) {
+    val uri = LocalUriHandler.current
+    var more by remember { mutableStateOf(false) }
+    BorderCard {
+        Title("Overview in plain language")
+        when (state) {
+            Load.Loading -> LoadingRow("Checking MedlinePlus…")
+            Load.Failed -> FailedRow()
+            is Load.Done -> {
+                val t = state.value
+                if (t.summary.isBlank()) {
+                    StatusLine(false to "No MedlinePlus health topic matches this search")
+                } else {
+                    Text(t.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Mekn.Ink)
+                    Spacer(Modifier.height(4.dp))
+                    val text = if (more || t.summary.length <= 700) t.summary else t.summary.take(700) + "…"
+                    Text(text, fontSize = 14.sp, lineHeight = 20.sp, color = Body)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (t.summary.length > 700) TextButton(onClick = { more = !more }) { Text(if (more) "Show less" else "Read more") }
+                        if (t.url.isNotBlank()) TextButton(onClick = { uri.openUri(t.url) }) { Text("Open MedlinePlus") }
+                    }
+                }
+                Small("Source: MedlinePlus, US National Library of Medicine. Written for patients and families.")
+            }
+        }
+    }
+}
+
+/** Tappable medicine names; tapping opens that medicine's own research page. */
+@Composable
+private fun NameList(names: List<String>, onOpen: (String) -> Unit, badge: (String) -> String? = { null }) {
+    Column {
+        names.forEach { n ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(n) }.heightIn(min = 44.dp).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(n, fontSize = 14.sp, color = Mekn.Accent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                badge(n)?.let { Small(it) }
+            }
+        }
+    }
+}
+
+@Composable
+fun MedicinesForConditionCard(d: TreatmentData, onOpen: (String) -> Unit) {
+    val w = d.worldwide.doneOrNull().orEmpty()
+    val m = d.mayTreat.doneOrNull().orEmpty()
+    val l = d.onLabels.doneOrNull().orEmpty()
+    val loading = d.worldwide is Load.Loading || d.mayTreat is Load.Loading || d.onLabels is Load.Loading
+    if (!loading && w.isEmpty() && m.isEmpty() && l.isEmpty()) return
+    BorderCard {
+        Title("Medicines used for this condition")
+        Small("Tap a medicine to open its uses, side effects, long-term use and prescribing information.")
+        Spacer(Modifier.height(8.dp))
+        if (loading) LoadingRow("Checking ChEMBL, MED-RT and US labels…")
+        if (w.isNotEmpty()) {
+            SubTitle("Approved or in clinical trials, worldwide (ChEMBL)")
+            listOf(4, 3, 2).forEach { ph ->
+                val group = w.filter { it.phase == ph }
+                if (group.isNotEmpty()) {
+                    Text("${phaseLabel(ph)} · ${group.size}", fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        color = if (ph == 4) Mekn.Accent else Mekn.Muted, modifier = Modifier.padding(top = 6.dp))
+                    NameList(group.take(25).map { it.name }, onOpen)
+                    if (group.size > 25) Small("+${group.size - 25} more")
+                }
+            }
+            Small("Approved = approved for this condition by at least one regulator such as the FDA or EMA.")
+            Spacer(Modifier.height(10.dp))
+        }
+        if (m.isNotEmpty()) {
+            SubTitle("May treat this condition (MED-RT, US National Library of Medicine)")
+            NameList(m.take(30), onOpen)
+            if (m.size > 30) Small("+${m.size - 30} more")
+            Spacer(Modifier.height(10.dp))
+        }
+        if (l.isNotEmpty()) {
+            SubTitle("Condition named in the approved uses on US labels (openFDA)")
+            NameList(l.take(20).map { it.term }, onOpen) { n -> l.firstOrNull { it.term == n }?.let { "${it.count} labels" } }
+        }
+    }
+}
+
+@Composable
+fun MedicineUsesCard(d: TreatmentData, label: Load<DrugLabel?>, onOpen: (String) -> Unit) {
+    val p = d.profile.doneOrNull()
+    val u = d.drugUses.doneOrNull().orEmpty()
+    val l = label.doneOrNull()
+    val loading = d.profile is Load.Loading || d.drugUses is Load.Loading || label is Load.Loading
+    val hasAny = (p != null && (p.uses.isNotEmpty() || p.mechanisms.isNotEmpty())) || u.isNotEmpty() ||
+        (l != null && (l.uses.isNotBlank() || l.mechanism.isNotBlank()))
+    if (!loading && !hasAny) return
+    BorderCard {
+        Title("What this medicine treats and how it works")
+        if (loading && !hasAny) LoadingRow("Checking ChEMBL, MED-RT and the US label…")
+        if (l != null && l.uses.isNotBlank()) {
+            SubTitle("Approved uses (official US label)")
+            Text(l.uses, fontSize = 14.sp, lineHeight = 20.sp, color = Body)
+            Spacer(Modifier.height(10.dp))
+        }
+        if (p != null && p.uses.isNotEmpty()) {
+            SubTitle("Uses worldwide, by highest stage reached (ChEMBL)")
+            p.uses.take(20).forEach { t ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(t.name, fontSize = 14.sp, color = Mekn.Ink, modifier = Modifier.weight(1f))
+                    Text(phaseLabel(t.phase), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        color = if (t.phase == 4) Mekn.Accent else Mekn.Muted)
+                }
+            }
+            if (p.uses.size > 20) Small("+${p.uses.size - 20} more")
+            Spacer(Modifier.height(10.dp))
+        }
+        if (u.isNotEmpty()) {
+            SubTitle("May treat or prevent (MED-RT)")
+            Text(u.joinToString(" · "), fontSize = 14.sp, lineHeight = 20.sp, color = Body)
+            Spacer(Modifier.height(10.dp))
+        }
+        val mech = p?.mechanisms.orEmpty()
+        if (mech.isNotEmpty() || (l != null && l.mechanism.isNotBlank())) {
+            SubTitle("How it works")
+            mech.forEach { Text("• $it", fontSize = 14.sp, color = Body) }
+            if (l != null && l.mechanism.isNotBlank()) Text(l.mechanism, fontSize = 14.sp, lineHeight = 20.sp, color = Body)
+            Spacer(Modifier.height(6.dp))
+        }
+        if (p != null) {
+            val facts = listOfNotNull(
+                p.firstApproval.takeIf { it.isNotBlank() }?.let { "First approved: $it" },
+                p.atc.takeIf { it.isNotEmpty() }?.let { "WHO ATC code: ${it.joinToString(", ")}" },
+                "ChEMBL: ${p.chemblId}"
+            )
+            Small(facts.joinToString(" · "))
+        }
+    }
+}
+
+@Composable
+fun TestedTreatmentsCard(state: Load<List<Tally>>, onOpen: (String) -> Unit) {
+    BorderCard {
+        Title("Treatments tested in late-stage trials")
+        when (state) {
+            Load.Loading -> LoadingRow("Checking phase 3 and 4 trials…")
+            Load.Failed -> FailedRow()
+            is Load.Done -> {
+                if (state.value.isEmpty()) {
+                    StatusLine(false to "No phase 3–4 drug trials found for this condition")
+                } else {
+                    Small("Medicines most often tested in phase 3–4 trials for this condition. Being tested does not mean it works.")
+                    Spacer(Modifier.height(6.dp))
+                    NameList(state.value.map { it.term }, onOpen) { n ->
+                        state.value.firstOrNull { it.term == n }?.let { "${it.count} trials" }
+                    }
+                }
+                Small("Source: ClinicalTrials.gov, up to 200 phase 3–4 studies.")
+            }
+        }
+    }
+}
+
+@Composable
+fun GuidelinesCard(state: Load<List<Paper>>) {
+    val uri = LocalUriHandler.current
+    BorderCard {
+        Title("Treatment guidelines")
+        when (state) {
+            Load.Loading -> LoadingRow("Searching for clinical practice guidelines…")
+            Load.Failed -> FailedRow()
+            is Load.Done -> {
+                if (state.value.isEmpty()) {
+                    StatusLine(false to "No published guidelines found under this name")
+                } else {
+                    Small("Guidelines are written by expert groups and health agencies to advise doctors how to treat.")
+                    state.value.forEach { p ->
+                        Column(Modifier.fillMaxWidth().clickable { uri.openUri(p.url) }.padding(vertical = 8.dp)) {
+                            Text(p.title, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, color = Mekn.Ink)
+                            Small(listOf(p.journal, p.year).filter { it.isNotBlank() }.joinToString(", "))
+                        }
+                    }
+                }
+                Small("Source: Europe PMC (includes PubMed), publications tagged as guidelines.")
+            }
+        }
+    }
+}
+
+@Composable
+fun LongTermCard(label: Load<DrugLabel?>, research: Load<List<Paper>>) {
+    val uri = LocalUriHandler.current
+    BorderCard {
+        Title("Long-term use")
+        val l = label.doneOrNull()
+        if (label is Load.Loading) LoadingRow("Checking the official label…")
+        if (l != null && l.hasLongTerm) {
+            Surface(color = Color(0xFFFBEFE4), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("For anyone taking a medicine for months or years, these are the label sections doctors use to " +
+                    "plan checks. Never stop or change a long-term medicine without asking the prescriber.",
+                    fontSize = 13.sp, lineHeight = 18.sp, color = Color(0xFF6E3206), modifier = Modifier.padding(10.dp))
+            }
+            LabelSection("Boxed warning (the most serious risks)", l.boxedWarning, Mekn.Preclinical)
+            LabelSection("Monitoring and tests during treatment", l.monitoring, Mekn.Ink)
+            LabelSection("Dependence, tolerance and stopping", l.dependence, Mekn.Preclinical)
+            LabelSection("Older adults", l.olderAdults, Mekn.Ink)
+            LabelSection("Children", l.children, Mekn.Ink)
+            LabelSection("Overdose", l.overdose, Mekn.Preclinical)
+            Spacer(Modifier.height(10.dp))
+        } else if (label is Load.Done) {
+            Small("No US label sections on long-term use for this name. Herbs and research compounds usually have none.")
+            Spacer(Modifier.height(8.dp))
+        }
+        SubTitle("Research on long-term use and safety")
+        when (research) {
+            Load.Loading -> LoadingRow("Searching long-term studies…")
+            Load.Failed -> FailedRow()
+            is Load.Done -> {
+                if (research.value.isEmpty()) StatusLine(false to "No long-term safety studies found under this name")
+                research.value.forEach { p ->
+                    Row(Modifier.fillMaxWidth().clickable { uri.openUri(p.url) }.padding(vertical = 6.dp)) {
+                        LevelBadge(p.level, p.estimated)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.title, fontSize = 14.sp, lineHeight = 19.sp, color = Mekn.Ink)
+                            Small(listOf(p.journal, p.year).filter { it.isNotBlank() }.joinToString(", "))
+                        }
+                    }
+                }
+                Small("Label sections: US FDA via openFDA. Studies: Europe PMC.")
+            }
+        }
+    }
+}
+
+@Composable
+fun SeriousnessBlock(state: Load<Seriousness>, total: Int) {
+    val s = state.doneOrNull() ?: return
+    if (s.serious == 0 || total <= 0) return
+    fun pct(n: Int) = "%.0f%%".format(100.0 * n / total)
+    Spacer(Modifier.height(8.dp))
+    SubTitle("How serious were the reported cases?")
+    Text("${"%,d".format(s.serious)} reports (${pct(s.serious)}) were classed as serious, " +
+        "${"%,d".format(s.hospital)} (${pct(s.hospital)}) involved a hospital stay and " +
+        "${"%,d".format(s.death)} (${pct(s.death)}) involved a death.", fontSize = 14.sp, lineHeight = 20.sp, color = Body)
+    Small("People in these reports were often very ill and taking several medicines. A report does not show that this medicine caused the outcome.")
+}
+
+/** PDF sections for the Treatment tab and long-term use. */
+fun treatmentReport(d: TreatmentData, label: Load<DrugLabel?>): List<ReportSection> {
+    val out = mutableListOf<ReportSection>()
+    d.topic.doneOrNull()?.takeIf { it.summary.isNotBlank() }?.let {
+        out += ReportSection("Overview: ${it.title} (MedlinePlus)", it.summary.take(2500) + "\n" + it.url)
+    }
+    d.worldwide.doneOrNull()?.takeIf { it.isNotEmpty() }?.let { w ->
+        out += ReportSection("Medicines approved or in trials for this condition, worldwide (ChEMBL)",
+            listOf(4, 3, 2).mapNotNull { ph ->
+                w.filter { it.phase == ph }.takeIf { it.isNotEmpty() }
+                    ?.let { g -> "${phaseLabel(ph)}: " + g.take(40).joinToString(", ") { it.name } }
+            }.joinToString("\n"))
+    }
+    d.mayTreat.doneOrNull()?.takeIf { it.isNotEmpty() }?.let {
+        out += ReportSection("May treat this condition (MED-RT, NLM)", it.joinToString(", "))
+    }
+    d.onLabels.doneOrNull()?.takeIf { it.isNotEmpty() }?.let { l ->
+        out += ReportSection("Named in approved uses on US labels (openFDA)", l.joinToString(", ") { it.term })
+    }
+    d.profile.doneOrNull()?.let { p ->
+        if (p.uses.isNotEmpty()) out += ReportSection("Uses worldwide (ChEMBL ${p.chemblId})",
+            p.uses.take(30).joinToString("\n") { "${it.name}: ${phaseLabel(it.phase)}" })
+        if (p.mechanisms.isNotEmpty()) out += ReportSection("How it works (ChEMBL)", p.mechanisms.joinToString("\n"))
+    }
+    d.drugUses.doneOrNull()?.takeIf { it.isNotEmpty() }?.let {
+        out += ReportSection("May treat or prevent (MED-RT)", it.joinToString(", "))
+    }
+    d.tested.doneOrNull()?.takeIf { it.isNotEmpty() }?.let { t ->
+        out += ReportSection("Treatments tested in phase 3–4 trials (ClinicalTrials.gov)",
+            t.joinToString("\n") { "${it.term}: ${it.count} trials" })
+    }
+    d.guidelines.doneOrNull()?.takeIf { it.isNotEmpty() }?.let { g ->
+        out += ReportSection("Treatment guidelines (Europe PMC)",
+            g.joinToString("\n\n") { "${it.title}\n${listOf(it.journal, it.year).filter { x -> x.isNotBlank() }.joinToString(", ")}\n${it.url}" })
+    }
+    label.doneOrNull()?.takeIf { it.hasLongTerm }?.let { l ->
+        listOf(
+            "Boxed warning" to l.boxedWarning, "Monitoring and tests" to l.monitoring,
+            "Dependence and stopping" to l.dependence, "Older adults" to l.olderAdults,
+            "Children" to l.children, "Overdose" to l.overdose
+        ).filter { it.second.isNotBlank() }.forEach { (h, b) -> out += ReportSection("Long-term use: $h (US label)", b) }
+    }
+    d.longTerm.doneOrNull()?.takeIf { it.isNotEmpty() }?.let { r ->
+        out += ReportSection("Research on long-term use and safety (Europe PMC)",
+            r.joinToString("\n\n") { "[${it.level.code}] ${it.title}\n${it.url}" })
+    }
+    d.seriousness.doneOrNull()?.takeIf { it.serious > 0 }?.let { s ->
+        out += ReportSection("Seriousness of FDA side-effect reports",
+            "Serious: ${s.serious}; hospital stay: ${s.hospital}; death: ${s.death}. Reports do not prove the medicine caused the outcome.")
+    }
+    return out
 }
